@@ -35,9 +35,13 @@ No `config.json` is used in production. Config is loaded entirely from env vars:
 
 ## Token rotation
 
-The refresh token rotates on every use. `BING_ADS_TOKEN_PATH` points to the live env file so the new token is written back automatically. On the droplet this is `/opt/pmin-mcpinfrastructure/env/bing-ads.env`, mounted via a volume.
+Microsoft issues a new refresh token on every exchange. Each token has its own fixed lifetime (about 90 days) and using it does not extend it; older tokens keep working until their own expiry. `BING_ADS_TOKEN_PATH` points to the write-back file so the newest token is saved automatically. On the droplet this is `/opt/pmin-mcpinfrastructure/env/bing-ads.env`, mounted via a volume.
 
-If the container restarts with a stale (already-consumed) refresh token, it will fail on the first API call. Update `BING_ADS_REFRESH_TOKEN` in the env file and restart.
+**Every session starts from the write-back file, not the env var** (`src/refreshTokenSource.ts`). Each session is a fresh child process, and `BING_ADS_REFRESH_TOKEN` in the container env is frozen when the container is created (it comes from `env/shared.env` since 15 Sept 2026). The env value is only a fallback: it is tried when the file has no token, or when Microsoft rejects the saved one with `invalid_grant`. A token that works through the fallback is written back to the file.
+
+**Outage 12 to 14 Dec 2026:** after the move to `shared.env`, sessions kept starting from the env copy made on 15 Sept while renewed tokens were saved to a file nothing read. The copy expired about 90 days later and every call failed with `AADSTS70000 invalid_grant`, although a valid token was sitting in the write-back file. No new Microsoft sign-in was needed.
+
+If both the saved token and the env token are rejected (for example the Microsoft account's password changed, or the server went unused for 90 days), get a new token with `get-refresh-token-device.cjs`, put it in `BING_ADS_REFRESH_TOKEN` in `env/shared.env`, and recreate the container (`docker compose up -d --no-deps --force-recreate bing-ads`; a plain restart does not re-read an env file). The fallback picks it up and writes it back.
 
 ## Manager account
 

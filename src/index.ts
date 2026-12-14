@@ -6,7 +6,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import { readFileSync, writeFileSync, existsSync, createWriteStream } from "fs";
+import { readFileSync, existsSync, createWriteStream } from "fs";
 import { join, dirname } from "path";
 import { pipeline } from "stream/promises";
 import { createGunzip } from "zlib";
@@ -19,6 +19,12 @@ import {
   validateCredentials,
 } from "./errors.js";
 import { tools } from "./tools.js";
+import {
+  readSavedRefreshToken,
+  writeSavedRefreshToken,
+  refreshTokenCandidates,
+  exchangeWithFallback,
+} from "./refreshTokenSource.js";
 import { filterTools, assertWriteAllowed, isWriteEnabled } from "./writeGate.js";
 import { withResilience, safeResponse, logger } from "./resilience.js";
 import { extractAccountInfoArray, mapAccountInfo, filterAccounts, type MappedAccount } from "./accountsFilter.js";
@@ -169,6 +175,7 @@ class BingAdsManager {
   private tokenExpiry: number = 0;
   private developerToken: string;
   private refreshToken: string;
+  private envRefreshToken: string;
 
   constructor(config: Config) {
     this.config = config;
@@ -184,7 +191,13 @@ class BingAdsManager {
     console.error("[startup] Credentials validated: all required env vars present");
 
     this.developerToken = envTrimmed("BING_ADS_DEVELOPER_TOKEN");
-    this.refreshToken = envTrimmed("BING_ADS_REFRESH_TOKEN");
+    // Start from the token the server last wrote back (the newest), not the env var: the env
+    // var is frozen when the container is created and expires about 90 days later. The env
+    // value stays as a fallback (see refreshTokenSource.ts).
+    this.envRefreshToken = envTrimmed("BING_ADS_REFRESH_TOKEN");
+    const savedRefreshToken = readSavedRefreshToken(process.env.BING_ADS_TOKEN_PATH);
+    this.refreshToken = savedRefreshToken || this.envRefreshToken;
+    console.error(`[startup] Refresh token source: ${savedRefreshToken ? "saved token file" : "environment variable"}`);
 
     // Allow env vars to override config for OAuth
     if (process.env.BING_ADS_CLIENT_ID) {
@@ -202,46 +215,56 @@ class BingAdsManager {
 
     // Use formEncode (not URLSearchParams) to preserve ~ in client_secret.
     // URLSearchParams encodes ~ as %7E; Azure rejects this during validation.
-    const paramMap: Record<string, string> = {
-      grant_type: "refresh_token",
-      client_id: this.config.oauth.client_id,
-      refresh_token: this.refreshToken,
-      scope: this.config.oauth.scope,
+    const exchange = async (refreshToken: string): Promise<any> => {
+      const paramMap: Record<string, string> = {
+        grant_type: "refresh_token",
+        client_id: this.config.oauth.client_id,
+        refresh_token: refreshToken,
+        scope: this.config.oauth.scope,
+      };
+      // Only include client_secret for confidential clients; public clients must omit it
+      if (this.config.oauth.client_secret) {
+        paramMap["client_secret"] = this.config.oauth.client_secret;
+      }
+
+      const resp = await fetch(this.config.oauth.token_url, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: formEncode(paramMap),
+      });
+
+      if (!resp.ok) {
+        const text = await resp.text();
+        const error = new Error(`OAuth token refresh failed: ${resp.status} ${text}`);
+        throw classifyError(error);
+      }
+
+      return resp.json();
     };
-    // Only include client_secret for confidential clients; public clients must omit it
-    if (this.config.oauth.client_secret) {
-      paramMap["client_secret"] = this.config.oauth.client_secret;
+
+    // Current token first, then the start-up env token if Microsoft rejects the grant
+    // (e.g. someone signed in again and put a brand-new token in the env file).
+    const { result: data, used } = await exchangeWithFallback(
+      refreshTokenCandidates(this.refreshToken, this.envRefreshToken),
+      exchange,
+      (err) => String((err as Error)?.message || err).includes("invalid_grant"),
+    );
+    if (used !== this.refreshToken) {
+      console.error("[token] Saved refresh token was rejected; the start-up env token worked");
+      this.refreshToken = used;
     }
 
-    const resp = await fetch(this.config.oauth.token_url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: formEncode(paramMap),
-    });
-
-    if (!resp.ok) {
-      const text = await resp.text();
-      const error = new Error(`OAuth token refresh failed: ${resp.status} ${text}`);
-      throw classifyError(error);
-    }
-
-    const data = await resp.json() as any;
     this.accessToken = data.access_token;
     this.tokenExpiry = Date.now() + (data.expires_in - 60) * 1000;
 
-    // Persist rotated refresh token to volume-mounted env file so restarts use the latest.
+    // Persist rotated refresh token to volume-mounted env file so the next session starts from it.
     // Set BING_ADS_TOKEN_PATH to the path of the env file (e.g. /run/secrets/bing-ads.env).
     if (data.refresh_token && data.refresh_token !== this.refreshToken) {
       this.refreshToken = data.refresh_token;
       const tokenPath = process.env.BING_ADS_TOKEN_PATH;
       if (tokenPath) {
         try {
-          const existing = existsSync(tokenPath) ? readFileSync(tokenPath, "utf8") : "";
-          const tokenLine = `BING_ADS_REFRESH_TOKEN=${data.refresh_token}`;
-          const updated = existing.match(/^BING_ADS_REFRESH_TOKEN=/m)
-            ? existing.replace(/^BING_ADS_REFRESH_TOKEN=.*/m, tokenLine)
-            : existing.trimEnd() + (existing ? "\n" : "") + tokenLine + "\n";
-          writeFileSync(tokenPath, updated, "utf8");
+          writeSavedRefreshToken(tokenPath, data.refresh_token);
           console.error("[token] Rotated refresh token persisted to", tokenPath);
         } catch (err) {
           console.error("[token] WARNING: Failed to persist rotated refresh token:", err);
