@@ -242,15 +242,21 @@ class BingAdsManager {
       return resp.json();
     };
 
-    // Current token first, then the start-up env token if Microsoft rejects the grant
-    // (e.g. someone signed in again and put a brand-new token in the env file).
+    // Current token first. If Microsoft rejects the grant, try the saved file again (another
+    // session may have saved a newer token, or the file was mid-write when this session
+    // started), then the start-up env token (e.g. someone signed in again and put a
+    // brand-new token in the env file).
     const { result: data, used } = await exchangeWithFallback(
-      refreshTokenCandidates(this.refreshToken, this.envRefreshToken),
+      refreshTokenCandidates(
+        this.refreshToken,
+        readSavedRefreshToken(process.env.BING_ADS_TOKEN_PATH),
+        this.envRefreshToken,
+      ),
       exchange,
       (err) => String((err as Error)?.message || err).includes("invalid_grant"),
     );
     if (used !== this.refreshToken) {
-      console.error("[token] Saved refresh token was rejected; the start-up env token worked");
+      console.error("[token] Current refresh token was rejected; a fallback token worked");
       this.refreshToken = used;
     }
 
@@ -259,7 +265,7 @@ class BingAdsManager {
 
     // Persist rotated refresh token to volume-mounted env file so the next session starts from it.
     // Set BING_ADS_TOKEN_PATH to the path of the env file (e.g. /run/secrets/bing-ads.env).
-    if (data.refresh_token && data.refresh_token !== this.refreshToken) {
+    if (typeof data.refresh_token === "string" && data.refresh_token && data.refresh_token !== this.refreshToken) {
       this.refreshToken = data.refresh_token;
       const tokenPath = process.env.BING_ADS_TOKEN_PATH;
       if (tokenPath) {

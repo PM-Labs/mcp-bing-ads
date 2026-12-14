@@ -98,6 +98,29 @@ describe("writeSavedRefreshToken", () => {
 
     expect(readSavedRefreshToken(path)).toBe(tricky);
   });
+
+  it("refuses a value containing a line break and leaves the file untouched", () => {
+    const before = ["OTHER_SETTING=123", savedLine("old"), ""].join("\n");
+    writeFileSync(path, before);
+
+    expect(() => writeSavedRefreshToken(path, "fresh\nINJECTED_SETTING=1")).toThrow("not saved");
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("refuses an empty value and leaves the file untouched", () => {
+    const before = savedLine("old") + "\n";
+    writeFileSync(path, before);
+
+    expect(() => writeSavedRefreshToken(path, "")).toThrow("not saved");
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
+
+  it("refuses a value that is not a string", () => {
+    writeFileSync(path, savedLine("old") + "\n");
+
+    expect(() => writeSavedRefreshToken(path, { nested: true } as unknown as string)).toThrow("not saved");
+    expect(readSavedRefreshToken(path)).toBe("old");
+  });
 });
 
 describe("refreshTokenCandidates", () => {
@@ -115,6 +138,14 @@ describe("refreshTokenCandidates", () => {
 
   it("uses the saved value alone when the env value is empty", () => {
     expect(refreshTokenCandidates("saved", "")).toEqual(["saved"]);
+  });
+
+  it("keeps the order given: current, then re-read saved, then env", () => {
+    expect(refreshTokenCandidates("current", "saved", "env")).toEqual(["current", "saved", "env"]);
+  });
+
+  it("drops repeats and blanks across all the values given", () => {
+    expect(refreshTokenCandidates("same", "same", "", "env")).toEqual(["same", "env"]);
   });
 });
 

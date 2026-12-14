@@ -33,6 +33,10 @@ export function readSavedRefreshToken(tokenPath: string | undefined): string {
  * rename would detach it from the host copy.
  */
 export function writeSavedRefreshToken(tokenPath: string, value: string): void {
+  // The file holds other settings too. A value with a line break would add lines to it.
+  if (typeof value !== "string" || value === "" || /[\r\n]/.test(value)) {
+    throw new Error("Refresh token not saved: the value is empty, not text, or contains a line break");
+  }
   const prefix = REFRESH_KEY + "=";
   const newLine = prefix + value;
   const existing = existsSync(tokenPath) ? readFileSync(tokenPath, "utf8") : "";
@@ -48,9 +52,12 @@ export function writeSavedRefreshToken(tokenPath: string, value: string): void {
   writeFileSync(tokenPath, updated, "utf8");
 }
 
-/** Saved value first (it is the newest), then the start-up env value as a fallback. */
-export function refreshTokenCandidates(saved: string, fromEnv: string): string[] {
-  return [...new Set([saved, fromEnv].filter((v) => v !== ""))];
+/**
+ * The tokens to try, in the order given, without blanks or repeats. Callers pass the newest
+ * first: the current token, then the saved file re-read, then the start-up env value.
+ */
+export function refreshTokenCandidates(...values: string[]): string[] {
+  return [...new Set(values.filter((v) => typeof v === "string" && v !== ""))];
 }
 
 /**

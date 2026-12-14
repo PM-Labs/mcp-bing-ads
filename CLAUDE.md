@@ -43,6 +43,10 @@ Microsoft issues a new refresh token on every exchange. Each token has its own f
 
 If both the saved token and the env token are rejected (for example the Microsoft account's password changed, or the server went unused for 90 days), get a new token with `get-refresh-token-device.cjs`, put it in `BING_ADS_REFRESH_TOKEN` in `env/shared.env`, and recreate the container (`docker compose up -d --no-deps --force-recreate bing-ads`; a plain restart does not re-read an env file). The fallback picks it up and writes it back.
 
+The env value is used only when the saved token is missing or rejected. While the saved token still works, a new value in `env/shared.env` is ignored, so do not expect an env change alone to switch the Microsoft account the server signs in as.
+
+Known limits (accepted at review, 14 Dec 2026): the write-back is not locked, so two sessions saving at the same instant can leave a stray partial line in the file (a session that reads a half-written file recovers by re-reading it on a rejected grant); and when every token is dead, each call tries up to three tokens against Microsoft before failing.
+
 ## Manager account
 
 `BING_ADS_CUSTOMER_ID=159333588` is the Pathfinder manager account. `BING_ADS_ACCOUNT_ID` is intentionally omitted — `resolveClient()` dynamically creates a `ClientConfig` for any `account_id` parameter passed to tools, using the manager customer ID as the parent.
