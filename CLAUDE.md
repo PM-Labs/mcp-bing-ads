@@ -45,7 +45,9 @@ If both the saved token and the env token are rejected (for example the Microsof
 
 The env value is used only when the saved token is missing or rejected. While the saved token still works, a new value in `env/shared.env` is ignored, so do not expect an env change alone to switch the Microsoft account the server signs in as.
 
-Known limits (accepted at review, 14 Dec 2026): the write-back is not locked, so two sessions saving at the same instant can leave a stray partial line in the file (a session that reads a half-written file recovers by re-reading it on a rejected grant); and when every token is dead, each call tries up to three tokens against Microsoft before failing.
+Known limits (accepted at review, 14 Dec 2026, follow-up owed):
+- **The write-back is not locked.** Two sessions saving at the same instant can leave a stray partial line in the file, or, if one reads the file while the other has emptied it but not yet written, save a file that holds only the token line and drops every other setting in it. This was already true before the fix. Today nothing else reads those other settings (the container gets its env from `env/shared.env`; this file is mounted only for the write-back), so the practical damage is nil, but do not put anything load-bearing in the write-back file until a lock is added. A session that reads a half-written file recovers by re-reading it on a rejected grant.
+- **No cool-down when every token is dead.** Each call then tries up to three tokens against Microsoft before failing.
 
 ## Manager account
 
